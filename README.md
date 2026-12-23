@@ -8,7 +8,7 @@ giao diện kiểu Windows 11.
 
 ## Tải về
 
-**[⬇ Tải bản mới nhất: AulaGifSync-v1.1.0-win64.zip](https://github.com/pytago02/AULA-S75-GIF-Sync/releases/download/v1.1.0/AulaGifSync-v1.1.0-win64.zip)**
+**[⬇ Tải bản mới nhất: AulaGifSync-v1.1.1-win64.zip](https://github.com/pytago02/AULA-S75-GIF-Sync/releases/download/v1.1.1/AulaGifSync-v1.1.1-win64.zip)**
 (Windows 10/11, 64-bit, khoảng 105 MB)
 
 Các phiên bản: [trang Releases](https://github.com/pytago02/AULA-S75-GIF-Sync/releases)
