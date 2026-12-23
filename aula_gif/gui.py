@@ -434,7 +434,7 @@ class App(tk.Tk):
 
         self.section(p, "Gửi thủ công")
         b = self.card(p, desc="Gửi lại GIF hiện tại lên màn hình mà không tải video mới. "
-                              "Mỗi khung mất khoảng 1,5 giây; đừng rút dây khi đang gửi.")
+                              "Mỗi khung mất khoảng 1,7 giây; đừng rút dây khi đang gửi.")
         self.btn_send = ttk.Button(b, text="Gửi GIF hiện tại xuống phím", style="Accent.TButton",
                                    command=self.send_current)
         self.btn_send.pack(anchor="w")
