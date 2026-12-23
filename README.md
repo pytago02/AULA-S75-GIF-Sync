@@ -13,6 +13,18 @@ giao diện kiểu Windows 11.
 
 Các phiên bản: [trang Releases](https://github.com/pytago02/AULA-S75-GIF-Sync/releases)
 
+## Ảnh chụp
+
+![Trang chủ](docs/screenshots/home.png)
+
+| Nguồn & chủ đề | GIF |
+|---|---|
+| ![Nguồn & chủ đề](docs/screenshots/source.png) | ![GIF](docs/screenshots/gif.png) |
+| **Lịch đổi** | **Bàn phím** |
+| ![Lịch đổi](docs/screenshots/schedule.png) | ![Bàn phím](docs/screenshots/device.png) |
+
+Giao diện tự theo chế độ sáng/tối của Windows.
+
 ## Cài đặt
 
 1. Giải nén file zip vào một thư mục cố định, ví dụ `C:\AulaGifSync`. Đừng để trong Downloads rồi xoá đi,
@@ -78,3 +90,7 @@ AULA không công bố giao thức màn hình. Ứng dụng dùng giao thức c�
 
 - TikTok hay thay đổi trang web; nếu lấy video lỗi, hãy tải bản mới ở trang Releases.
 - Video chỉ dùng để hiển thị trên bàn phím của bạn. Đừng đăng lại nội dung của người khác.
+
+## Giấy phép
+
+[MIT](LICENSE)
