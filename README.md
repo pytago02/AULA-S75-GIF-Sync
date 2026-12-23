@@ -39,7 +39,7 @@ Cần có Microsoft Edge (Windows có sẵn) hoặc Google Chrome để đọc t
 1. **Nguồn & chủ đề:** tick các chủ đề (Dance, Gái xinh, Cosplay, Mèo...), hoặc nhập riêng mỗi dòng một mục:
    ```
    #dance        → video theo hashtag
-   @khanh        → video của tài khoản
+   @user        → video của tài khoản
    gái xinh      → không có # hay @ thì coi là hashtag (tự bỏ dấu: #gaixinh)
    ```
 2. **GIF:** chọn màn dọc 135×240 (hợp video TikTok) hoặc ngang 240×135, số khung hình/giây, độ dài.
