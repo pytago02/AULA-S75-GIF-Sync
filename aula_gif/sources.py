@@ -328,11 +328,27 @@ def fetch_media(cfg: Config, history: list[str]) -> Media:
 KEEP_FILES = {"keyboard.gif", "preview.gif"}
 
 
-def clean_cache(keep: int = 10) -> None:
-    files = sorted((p for p in CACHE_DIR.glob("*") if p.name not in KEEP_FILES),
-                   key=lambda p: p.stat().st_mtime, reverse=True)
-    for p in files[keep:]:
+def drop_media(media: "Media | None") -> None:
+    """Xoá video đã tải sau khi chuyển xong GIF (gửi lại thì dùng GIF, không cần video)."""
+    if media is None:
+        return
+    try:
+        media.path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def clean_cache(max_age_hours: float = 1) -> None:
+    """Dọn file sót lại (tải lỗi giữa chừng, .part, ...) cũ hơn max_age_hours.
+
+    Không xoá file mới, vì cửa sổ app và tiến trình chạy ngầm có thể đang cùng dùng thư mục cache.
+    """
+    cutoff = time.time() - max_age_hours * 3600
+    for p in CACHE_DIR.glob("*"):
+        if p.name in KEEP_FILES:
+            continue
         try:
-            p.unlink()
+            if p.is_file() and p.stat().st_mtime < cutoff:
+                p.unlink()
         except OSError:
             pass

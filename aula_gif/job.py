@@ -10,7 +10,7 @@ from typing import Callable
 from .config import CACHE_DIR, OUTPUT_DIR, Config, load_config, load_state, save_state
 from .converter import to_keyboard_gif
 from .device import DeviceError, NotConnected, connection_status, make_device
-from .sources import Media, clean_cache, fetch_media, fetch_url
+from .sources import Media, clean_cache, drop_media, fetch_media, fetch_url
 
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
@@ -40,12 +40,14 @@ def run_once(cfg: Config | None = None, progress: Progress | None = None,
     with _lock:
         cfg = cfg or load_config()
         state = load_state()
+        media = None
         try:
             stage("Đang tìm và tải video...")
             media = fetch_media(cfg, state.get("history", []))
             stage("Đang chuyển video sang GIF...")
             gif = CACHE_DIR / "keyboard.gif"
             to_keyboard_gif(media.path, gif, cfg.gif)
+            drop_media(media)
             OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
             (OUTPUT_DIR / "current.gif").write_bytes(gif.read_bytes())
             state["last_change"] = datetime.now().isoformat(timespec="seconds")
@@ -61,6 +63,7 @@ def run_once(cfg: Config | None = None, progress: Progress | None = None,
             log.exception("Đổi GIF thất bại")
             raise
         finally:
+            drop_media(media)
             save_state(state)
             clean_cache()
 
@@ -80,8 +83,11 @@ def prepare_preview(cfg: Config | None = None, url: str | None = None,
     else:
         media = fetch_media(cfg, load_state().get("history", []))
     stage("Đang chuyển video sang GIF...")
-    to_keyboard_gif(media.path, PREVIEW, cfg.gif)
-    clean_cache()
+    try:
+        to_keyboard_gif(media.path, PREVIEW, cfg.gif)
+    finally:
+        drop_media(media)
+        clean_cache()
     return media
 
 

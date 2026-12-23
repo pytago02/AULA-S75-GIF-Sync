@@ -9,15 +9,30 @@ from __future__ import annotations
 
 import argparse
 import logging
+import logging.handlers
 import msvcrt
 import sys
 
 from aula_gif.config import APP_DIR, LOG_FILE
 
 
+class _SharedRotatingHandler(logging.handlers.RotatingFileHandler):
+    """Cửa sổ app và tiến trình chạy ngầm cùng ghi app.log. Trên Windows không đổi tên được file
+    đang bị tiến trình kia mở, nên nếu xoay vòng lỗi thì cứ ghi tiếp và thử lại ở lần ghi sau."""
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+        except OSError:
+            if self.stream is None:
+                self.stream = self._open()
+
+
 def setup_logging() -> None:
     APP_DIR.mkdir(parents=True, exist_ok=True)
-    handlers = [logging.FileHandler(LOG_FILE, encoding="utf-8")]
+    # tối đa 1 MB, giữ thêm 1 bản cũ (app.log.1) -> log không phình to khi chạy ngầm lâu dài
+    handlers: list[logging.Handler] = [_SharedRotatingHandler(
+        LOG_FILE, maxBytes=1_000_000, backupCount=1, encoding="utf-8", delay=True)]
     if sys.stdout:  # pythonw không có console
         handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.INFO, handlers=handlers,
