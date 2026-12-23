@@ -1,0 +1,9 @@
+yt-dlp>=2024.10.0
+imageio-ffmpeg>=0.5.1
+Pillow>=10.0
+hidapi>=0.14
+requests>=2.31
+playwright>=1.45
+sv-ttk>=2.6
+darkdetect>=0.8
+pywinstyles>=1.8
