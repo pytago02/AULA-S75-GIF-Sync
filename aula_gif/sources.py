@@ -76,8 +76,18 @@ def tag_variants(term: str) -> list[str]:
     return [t for t in dict.fromkeys([ascii_, raw]) if t]
 
 
-def _list_entries(cfg: Config, url: str, limit: int = 30) -> list[str]:
-    """Liệt kê link video trong một trang hashtag / user mà không tải video."""
+@dataclass
+class VideoItem:
+    """Một video trong danh sách để người dùng chọn."""
+    url: str
+    thumb: str = ""        # link ảnh bìa
+    title: str = ""
+    duration: float = 0    # giây (0 = không rõ)
+    views: int = 0
+
+
+def _user_items(cfg: Config, url: str, limit: int = 30) -> list[VideoItem]:
+    """Video của một tài khoản (@user) qua yt-dlp, không tải video."""
     import yt_dlp
 
     def run():
@@ -86,20 +96,26 @@ def _list_entries(cfg: Config, url: str, limit: int = 30) -> list[str]:
             return ydl.extract_info(url, download=False)
 
     info = _with_cookie_fallback(cfg, run)
-    entries = info.get("entries") or [info]
-    links = []
-    for e in entries:
+    items = []
+    for e in info.get("entries") or [info]:
         if not e:
             continue
         link = e.get("url") or e.get("webpage_url")
         if link and e.get("id") and not link.startswith("http"):
             link = f"https://www.tiktok.com/@_/video/{e['id']}"
-        if link:
-            links.append(link)
-    return links
+        if not link:
+            continue
+        fmts = e.get("formats")
+        if fmts and not any((f.get("vcodec") or "none") != "none" for f in fmts):
+            continue  # bài đăng dạng ảnh: chỉ có âm thanh
+        thumbs = e.get("thumbnails") or []
+        items.append(VideoItem(link, thumbs[0].get("url", "") if thumbs else "",
+                               (e.get("title") or e.get("description") or "").strip(),
+                               float(e.get("duration") or 0), int(e.get("view_count") or 0)))
+    return items
 
 
-def _list_tag_with_browser(tag: str, limit: int = 40) -> list[str]:
+def _tag_items(tag: str, limit: int = 40) -> list[VideoItem]:
     """Trang hashtag TikTok cần JavaScript, nên mở ẩn bằng Edge/Chrome có sẵn trên máy.
 
     Trả về [] nếu hashtag không có video (trang trống).
@@ -126,11 +142,42 @@ def _list_tag_with_browser(tag: str, limit: int = 40) -> list[str]:
                     return []
                 pg.mouse.wheel(0, 4000)  # cuộn để tải thêm video
                 pg.wait_for_timeout(2500)
-                links = pg.eval_on_selector_all('a[href*="/video/"]', "els => els.map(e => e.href)")
-                return list(dict.fromkeys(l.split("?")[0] for l in links))[:limit]
+                raw = pg.eval_on_selector_all('a[href*="/video/"]', """els => els.map(a => {
+                    const img = a.querySelector('img');
+                    return {href: a.href, img: img ? (img.currentSrc || img.src) : '', alt: img ? img.alt : ''};
+                })""")
             finally:
                 b.close()
+            items: dict[str, VideoItem] = {}
+            for r in raw:
+                link = r["href"].split("?")[0]
+                # bài đăng dạng ảnh có link /photo/ nên đã bị loại bởi bộ chọn a[href*="/video/"]
+                it = items.setdefault(link, VideoItem(link))
+                if r["img"] and not it.thumb:
+                    it.thumb, it.title = r["img"], _clean_alt(r["alt"] or "")
+            return list(items.values())[:limit]
     raise SourceError(f"Không mở được trình duyệt Edge/Chrome để đọc {url}: {last_err}")
+
+
+def _clean_alt(alt: str) -> str:
+    # alt kiểu "Mô tả created by Tên with nhạc nền" -> chỉ giữ phần mô tả
+    return re.split(r"\s+created by\s+", alt, maxsplit=1)[0].strip()
+
+
+def list_videos(cfg: Config, term: str) -> tuple[str, list[VideoItem]]:
+    """term là '#hashtag' hoặc '@tàikhoản'. Trả về (trang đã đọc, danh sách video)."""
+    term = term.strip()
+    if term.startswith("@"):
+        page = f"https://www.tiktok.com/@{term[1:].strip().replace(' ', '')}"
+        return page, _user_items(cfg, page)
+    page = ""
+    for tag in tag_variants(term.lstrip("#")):
+        page = f"https://www.tiktok.com/tag/{tag}"
+        items = _tag_items(tag)
+        if items:
+            return page, items
+        log.info("Hashtag #%s không có video", tag)
+    return page, []
 
 
 def _download_video(cfg: Config, url: str) -> Path:
@@ -173,18 +220,15 @@ def _pick_new(links: list[str], history: list[str]) -> str | None:
 
 
 def _list_links(cfg: Config, term: str) -> tuple[str, list[str]]:
-    """term là '#hashtag' hoặc '@tàikhoản'. Trả về (trang đã đọc, danh sách link video)."""
-    if term.startswith("@"):
-        page = f"https://www.tiktok.com/{term}"
-        return page, _list_entries(cfg, page)
-    page = ""
-    for tag in tag_variants(term.lstrip("#")):
-        page = f"https://www.tiktok.com/tag/{tag}"
-        links = _list_tag_with_browser(tag)
-        if links:
-            return page, links
-        log.info("Hashtag #%s không có video", tag)
-    return page, []
+    page, items = list_videos(cfg, term)
+    return page, [it.url for it in items]
+
+
+def fetch_url(cfg: Config, url: str) -> Media:
+    """Tải đúng một video người dùng đã chọn."""
+    if url.lower().split("?")[0].endswith(".gif"):
+        return Media(_download_file(url, ".gif"), url, is_gif=True)
+    return Media(_download_video(cfg, url), url)
 
 
 def _from_tiktok(cfg: Config, history: list[str]) -> Media:
@@ -281,8 +325,12 @@ def fetch_media(cfg: Config, history: list[str]) -> Media:
     raise SourceError(f"Nguồn không hợp lệ: {cfg.source}")
 
 
+KEEP_FILES = {"keyboard.gif", "preview.gif"}
+
+
 def clean_cache(keep: int = 10) -> None:
-    files = sorted(CACHE_DIR.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    files = sorted((p for p in CACHE_DIR.glob("*") if p.name not in KEEP_FILES),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
     for p in files[keep:]:
         try:
             p.unlink()

@@ -5,19 +5,20 @@ from __future__ import annotations
 import subprocess
 import threading
 import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
 import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import messagebox, ttk
 
 import darkdetect
 import sv_ttk
-from PIL import Image, ImageTk
+from PIL import Image, ImageOps, ImageTk
 
 from . import autostart
 from .config import (CACHE_DIR, LOG_FILE, MAX_FRAMES_LIMIT, MAX_KB_LIMIT, MIN_INTERVAL_DAYS,
                      OUTPUT_DIR, SOURCES, TOPICS, load_config, load_state, save_config)
 from .device import connection_status, open_output_folder
-from .job import next_change_time, run_once, upload_current
+from .job import PREVIEW, commit_preview, next_change_time, prepare_preview, upload_current
 from .protocol_s75 import estimate_seconds
 
 BROWSERS = ["Không dùng", "chrome", "edge", "firefox", "brave", "opera"]
@@ -36,6 +37,7 @@ PALETTE = {
 PAGES = [
     ("home", "Trang chủ", "\ue80f"),
     ("source", "Nguồn & chủ đề", "\ue774"),
+    ("browse", "Chọn video", "\ue714"),
     ("gif", "GIF", "\ueb9f"),
     ("schedule", "Lịch đổi", "\ue787"),
     ("device", "Bàn phím", "\ue765"),
@@ -57,6 +59,11 @@ class App(tk.Tk):
         self._preview_frames: list[ImageTk.PhotoImage] = []
         self._texts: list[tk.Text] = []
         self._canvases: list[tk.Canvas] = []
+        self.pending = None          # Media đang xem trước, chưa gửi
+        self._busy = False
+        self._thumb_pool = ThreadPoolExecutor(max_workers=6)
+        self._thumbs: list[ImageTk.PhotoImage] = []
+        self._browse_gen = 0
 
         fams = set(tkfont.families())
         self.icon_font = next((f for f in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if f in fams), None)
@@ -159,7 +166,8 @@ class App(tk.Tk):
         self.content = ttk.Frame(self)
         self.content.pack(side="left", fill="both", expand=True)
         self.pages: dict[str, ttk.Frame] = {}
-        builders = {"home": self._page_home, "source": self._page_source, "gif": self._page_gif,
+        builders = {"home": self._page_home, "source": self._page_source, "browse": self._page_browse,
+                    "gif": self._page_gif,
                     "schedule": self._page_schedule, "device": self._page_device,
                     "settings": self._page_settings}
         for key, label, _ in PAGES:
@@ -212,7 +220,9 @@ class App(tk.Tk):
         self.current = key
         if key == "home":
             self.refresh_status()
-            self.show_preview(CACHE_DIR / "keyboard.gif")
+            self.show_preview(PREVIEW if self.pending else CACHE_DIR / "keyboard.gif")
+        elif key == "browse":
+            self._fill_terms()
         elif key == "device":
             self.check_connection()
 
@@ -266,10 +276,25 @@ class App(tk.Tk):
         top.pack(fill="x")
         prev = ttk.Frame(top, style="Card.TFrame", padding=16)
         prev.pack(side="left", anchor="n")
-        ttk.Label(prev, text="GIF hiện tại", style="CardTitle.TLabel").pack(anchor="w", pady=(0, 8))
-        self.preview = ttk.Label(prev, text="Chưa có GIF.\nBấm “Đổi GIF ngay”.", style="CardMuted.TLabel",
+        self.prev_title = ttk.Label(prev, text="GIF hiện tại", style="CardTitle.TLabel")
+        self.prev_title.pack(anchor="w", pady=(0, 8))
+        self.preview = ttk.Label(prev, text="Chưa có GIF.\nBấm “Tìm GIF mới”.", style="CardMuted.TLabel",
                                  anchor="center", justify="center")
         self.preview.pack()
+        # hiện khi đang xem trước: gửi / đổi video khác / bỏ qua
+        self.prev_btns = ttk.Frame(prev, style="CardInner.TFrame")
+        self.btn_commit = ttk.Button(self.prev_btns, text="Gửi xuống phím", style="Accent.TButton",
+                                     command=self.send_preview)
+        self.btn_commit.pack(fill="x")
+        row = ttk.Frame(self.prev_btns, style="CardInner.TFrame")
+        row.pack(fill="x", pady=(6, 0))
+        self.btn_other = ttk.Button(row, text="Video khác", command=self.change_now)
+        self.btn_other.pack(side="left", fill="x", expand=True)
+        self.btn_skip = ttk.Button(row, text="Bỏ qua", command=self.discard_preview)
+        self.btn_skip.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.prev_src = ttk.Label(self.prev_btns, text="", style="CardMuted.TLabel", wraplength=170,
+                                  justify="left")
+        self.prev_src.pack(anchor="w", pady=(6, 0))
 
         info = ttk.Frame(top)
         info.pack(side="left", fill="both", expand=True, padx=(12, 0))
@@ -288,13 +313,36 @@ class App(tk.Tk):
         b = self.card(info)
         btns = ttk.Frame(b, style="CardInner.TFrame")
         btns.pack(fill="x")
-        self.btn_now = ttk.Button(btns, text="Đổi GIF ngay", style="Accent.TButton", command=self.change_now)
+        self.btn_now = ttk.Button(btns, text="Tìm GIF mới", style="Accent.TButton", command=self.change_now)
         self.btn_now.pack(side="left")
-        ttk.Button(btns, text="Mở thư mục GIF", command=open_output_folder).pack(side="left", padx=8)
+        ttk.Button(btns, text="Chọn video…", command=lambda: self.show_page("browse")).pack(side="left", padx=8)
+        ttk.Button(btns, text="Mở thư mục GIF", command=open_output_folder).pack(side="left", padx=(0, 8))
         ttk.Button(btns, text="Xem log", command=lambda: _open(LOG_FILE)).pack(side="left")
         self.progress = ttk.Progressbar(b, mode="indeterminate")
-        self.msg = ttk.Label(b, text="", style="CardMuted.TLabel", wraplength=480, justify="left")
+        self.msg = ttk.Label(b, text="", style="CardMuted.TLabel", wraplength=420, justify="left")
         self.msg.pack(anchor="w", pady=(10, 0))
+        ttk.Label(b, text="GIF mới được tạo để bạn xem trước, chỉ gửi xuống phím khi bấm “Gửi xuống phím”. "
+                          "Khi chạy ngầm theo lịch, app tự chọn và gửi luôn.",
+                  style="CardMuted.TLabel", wraplength=420, justify="left").pack(anchor="w", pady=(6, 0))
+
+    def _page_browse(self, p) -> None:
+        b = self.card(p, desc="Xem video từ một hashtag hoặc tài khoản TikTok rồi bấm vào video muốn dùng. "
+                              "App tạo GIF để bạn xem trước ở Trang chủ trước khi gửi xuống phím.")
+        row = ttk.Frame(b, style="CardInner.TFrame")
+        row.pack(fill="x")
+        self.var_term = tk.StringVar()
+        self.cb_term = ttk.Combobox(row, textvariable=self.var_term, width=34)
+        self.cb_term.pack(side="left")
+        self.cb_term.bind("<Return>", lambda _e: self.load_browse())
+        self.cb_term.bind("<<ComboboxSelected>>", lambda _e: self.load_browse())
+        self.btn_load = ttk.Button(row, text="Tải danh sách", style="Accent.TButton", command=self.load_browse)
+        self.btn_load.pack(side="left", padx=8)
+        self.browse_msg = ttk.Label(b, text="Chọn một mục trong danh sách (lấy từ chủ đề, hashtag và tài khoản "
+                                            "bạn đã chọn), hoặc gõ #hashtag / @tàikhoản.",
+                                    style="CardMuted.TLabel", wraplength=640, justify="left")
+        self.browse_msg.pack(anchor="w", pady=(8, 0))
+        self.browse_grid = ttk.Frame(p)
+        self.browse_grid.pack(fill="x", pady=(8, 0))
 
     def _page_source(self, p) -> None:
         c = self.cfg
@@ -400,7 +448,7 @@ class App(tk.Tk):
         self.section(p, "Chạy ngầm")
         self.var_autostart = tk.BooleanVar(value=autostart.is_enabled())
         self.setting_row(p, "Tự chạy cùng Windows",
-                         "Cần bật để GIF tự đổi theo lịch. Tiến trình nền kiểm tra mỗi 15 phút; nếu máy tắt "
+                         "Cần bật để GIF tự đổi theo lịch. Tiến trình nền kiểm tra mỗi 5 phút; nếu máy tắt "
                          "đúng giờ đổi, GIF được đổi ở lần bật máy kế tiếp. Phím cần cắm dây USB lúc đổi.",
                          lambda par: ttk.Checkbutton(par, variable=self.var_autostart,
                                                      style="Card.Switch.TCheckbutton",
@@ -502,32 +550,90 @@ class App(tk.Tk):
         self.after(2500, lambda: self.saved_var.set(""))
         return True
 
-    def change_now(self) -> None:
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        flag = ["disabled"] if busy else ["!disabled"]
+        for w in (self.btn_now, self.btn_commit, self.btn_other, self.btn_skip):
+            w.state(flag)
+        if busy:
+            self.progress.configure(mode="indeterminate")
+            self.progress.pack(fill="x", pady=(10, 0), before=self.msg)
+            self.progress.start(12)
+        else:
+            self.progress.stop()
+            self.progress.pack_forget()
+
+    def change_now(self, url: str | None = None) -> None:
+        """Tạo GIF xem trước: video ngẫu nhiên theo nguồn, hoặc đúng video url."""
+        if self._busy:
+            return
         if not self.save():
             messagebox.showerror("Lỗi", "Có giá trị cài đặt chưa hợp lệ.")
             return
-        self.btn_now.state(["disabled"])
-        self.progress.configure(mode="indeterminate")
-        self.progress.pack(fill="x", pady=(10, 0), before=self.msg)
-        self.progress.start(12)
+        self._set_busy(True)
         self.msg.configure(text="Đang bắt đầu...")
 
         def stage(text):
             self.after(0, lambda: self.msg.configure(text=text))
-            if "GIF xuống" in text:
-                self.after(0, lambda: self.show_preview(CACHE_DIR / "keyboard.gif"))
+
+        def work():
+            try:
+                media = prepare_preview(self.cfg, url, stage)
+                self.after(0, self._preview_ready, media)
+            except Exception as e:  # noqa: BLE001
+                self.after(0, self._done, f"Lỗi: {e}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _preview_ready(self, media) -> None:
+        self.pending = media
+        self._set_busy(False)
+        self.msg.configure(text="Đã tạo GIF xem trước. Bấm “Gửi xuống phím” nếu ưng, "
+                                "hoặc “Video khác” để đổi.")
+        self._show_pending()
+
+    def _show_pending(self) -> None:
+        if self.pending:
+            self.prev_title.configure(text="Xem trước (chưa gửi)")
+            self.prev_src.configure(text=_short(self.pending.origin))
+            self.prev_btns.pack(fill="x", pady=(10, 0))
+            self.show_preview(PREVIEW)
+        else:
+            self.prev_title.configure(text="GIF hiện tại")
+            self.prev_btns.pack_forget()
+            self.show_preview(CACHE_DIR / "keyboard.gif")
+
+    def discard_preview(self) -> None:
+        self.pending = None
+        try:
+            PREVIEW.unlink()
+        except OSError:
+            pass
+        self.msg.configure(text="Đã bỏ GIF xem trước.")
+        self._show_pending()
+
+    def send_preview(self) -> None:
+        if self._busy or not self.pending:
+            return
+        self._set_busy(True)
+        self.msg.configure(text="Đang gửi GIF xuống bàn phím...")
+        origin = self.pending.origin
 
         def prog(i, n):
             self.after(0, self._home_prog, i, n)
 
         def work():
             try:
-                msg = run_once(self.cfg, prog, stage)
+                msg = commit_preview(self.cfg, origin, prog)
+                self.after(0, self._sent, msg)
             except Exception as e:  # noqa: BLE001
-                msg = f"Lỗi: {e}"
-            self.after(0, lambda: self._done(msg))
+                self.after(0, self._sent, f"Lỗi: {e}")
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _sent(self, msg: str) -> None:
+        self.pending = None  # commit_preview đã chép GIF thành GIF hiện tại
+        self._done(msg)
 
     def _home_prog(self, i: int, n: int) -> None:
         if str(self.progress.cget("mode")) != "determinate":
@@ -539,12 +645,116 @@ class App(tk.Tk):
                                 "Đừng rút dây.")
 
     def _done(self, msg: str) -> None:
-        self.btn_now.state(["!disabled"])
-        self.progress.stop()
-        self.progress.pack_forget()
+        self._set_busy(False)
         self.msg.configure(text=msg[:600])
         self.refresh_status()
-        self.show_preview(CACHE_DIR / "keyboard.gif")
+        self._show_pending()
+
+    # ------------------------------------------------------------ chọn video
+    def _fill_terms(self) -> None:
+        self.save()
+        terms = list(dict.fromkeys(self.cfg.search_terms()))
+        self.cb_term.configure(values=terms)
+        if not self.var_term.get() and terms:
+            self.var_term.set(terms[0])
+
+    def load_browse(self) -> None:
+        term = self.var_term.get().strip()
+        if not term:
+            return
+        if not term.startswith(("#", "@")):
+            term = "#" + term
+        self._browse_gen += 1
+        gen = self._browse_gen
+        self.btn_load.state(["disabled"])
+        self.browse_msg.configure(text=f"Đang đọc danh sách video của {term}... (khoảng 10–30 giây)")
+        for w in self.browse_grid.winfo_children():
+            w.destroy()
+        self._thumbs.clear()
+
+        def work():
+            from .sources import list_videos
+            try:
+                page, items = list_videos(self.cfg, term)
+                self.after(0, self._show_items, gen, term, page, items, None)
+            except Exception as e:  # noqa: BLE001
+                self.after(0, self._show_items, gen, term, "", [], e)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_items(self, gen, term, page, items, err) -> None:
+        if gen != self._browse_gen:
+            return
+        self.btn_load.state(["!disabled"])
+        if err:
+            self.browse_msg.configure(text=f"Không đọc được {term}: {err}")
+            return
+        if not items:
+            self.browse_msg.configure(text=f"{term} không có video nào (hoặc TikTok đang chặn). Thử mục khác.")
+            return
+        used = set(load_state().get("history", []))
+        self.browse_msg.configure(text=f"{len(items)} video từ {page}. Bấm vào video để xem trước GIF.")
+        cols = 5
+        for c in range(cols):
+            self.browse_grid.columnconfigure(c, weight=1, uniform="tile")
+        for i, it in enumerate(items):
+            self._tile(it, i // cols, i % cols, it.url in used, gen)
+
+    def _tile(self, it, r, c, used, gen) -> None:
+        p = self.p
+        tile = tk.Frame(self.browse_grid, bg=p["bg"], cursor="hand2", highlightthickness=1,
+                        highlightbackground=p["border"])
+        tile.grid(row=r, column=c, sticky="nsew", padx=4, pady=4)
+        img = tk.Label(tile, bg=p["nav_sel"], bd=0,
+                       font=(self.f_text, 9), fg=p["muted"])
+        blank = ImageTk.PhotoImage(Image.new("RGB", THUMB, p["nav_sel"]))
+        self._thumbs.append(blank)
+        img.configure(image=blank, compound="center", text="Đang tải…")
+        img.pack(padx=4, pady=(4, 2))
+        info = []
+        if it.duration:
+            m, sec = divmod(round(it.duration), 60)
+            info.append(f"{m}:{sec:02d}")
+        if it.views:
+            info.append("▶ " + _views(it.views))
+        if used:
+            info.append("đã dùng")
+        title = " ".join((it.title or "(không có mô tả)").split())
+        if len(title) > 38:
+            title = title[:37].rstrip() + "…"
+        cap = tk.Label(tile, text=title, bg=p["bg"], fg=p["fg"], font=(self.f_text, 9),
+                       wraplength=THUMB[0], justify="left", anchor="nw", height=2)
+        cap.pack(fill="x", padx=4)
+        meta = tk.Label(tile, text="  ·  ".join(info), bg=p["bg"], fg=p["warn"] if used else p["muted"],
+                        font=(self.f_text, 8), anchor="w")
+        meta.pack(fill="x", padx=4, pady=(0, 4))
+        for w in (tile, img, cap, meta):
+            w.bind("<Button-1>", lambda _e, u=it.url: self.pick_video(u))
+            w.bind("<Enter>", lambda _e, t=tile: t.configure(highlightbackground=self.p["accent"]))
+            w.bind("<Leave>", lambda _e, t=tile: t.configure(highlightbackground=self.p["border"]))
+        if it.thumb:
+            fut = self._thumb_pool.submit(_load_thumb, it.thumb)
+            fut.add_done_callback(lambda f: self.after(0, self._set_thumb, img, f, gen))
+        else:
+            img.configure(text="Không có ảnh")
+
+    def _set_thumb(self, label, fut, gen) -> None:
+        if gen != self._browse_gen or not label.winfo_exists():
+            return
+        try:
+            ph = ImageTk.PhotoImage(fut.result())
+        except Exception:  # noqa: BLE001
+            label.configure(text="Không có ảnh")
+            return
+        self._thumbs.append(ph)
+        label.configure(image=ph, text="")
+
+    def pick_video(self, url: str) -> None:
+        if self._busy:
+            messagebox.showinfo("Đang bận", "Đang xử lý GIF khác, chờ chút nhé.")
+            return
+        self.show_page("home")
+        self.change_now(url)
 
     def toggle_autostart(self) -> None:
         try:
@@ -657,6 +867,34 @@ def _mmss(sec: float) -> str:
     return f"{m} phút {s:02d} giây" if m else f"{s} giây"
 
 
+THUMB = (120, 213)  # 9:16
+
+
+def _load_thumb(url: str) -> Image.Image:
+    import io
+
+    import requests
+    r = requests.get(url, timeout=20, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        "Referer": "https://www.tiktok.com/"})
+    r.raise_for_status()
+    im = Image.open(io.BytesIO(r.content)).convert("RGB")
+    return ImageOps.fit(im, THUMB, Image.LANCZOS)
+
+
+def _views(n: int) -> str:
+    for div, unit in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")):
+        if n >= div:
+            return f"{n / div:.1f}".rstrip("0").rstrip(".") + unit
+    return str(n)
+
+
+def _short(url: str, n: int = 60) -> str:
+    u = url.replace("https://", "").replace("www.", "")
+    return u if len(u) <= n else u[:n - 1] + "…"
+
+
 def _lines(txt: tk.Text) -> list[str]:
     return [l.strip() for l in txt.get("1.0", "end").splitlines() if l.strip()]
 
@@ -673,4 +911,19 @@ def main() -> None:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)  # chữ nét trên màn hình scale 125%/150%
     except Exception:  # noqa: BLE001
         pass
+    _autostart_first_run()
     App().mainloop()
+
+
+def _autostart_first_run() -> None:
+    """Lần mở đầu tiên: bật sẵn "Tự chạy cùng Windows". Người dùng tắt rồi thì không bật lại."""
+    cfg = load_config()
+    if cfg.autostart_init:
+        return
+    try:
+        if not autostart.is_enabled():
+            autostart.enable()
+    except OSError:
+        return
+    cfg.autostart_init = True
+    save_config(cfg)

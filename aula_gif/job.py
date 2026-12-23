@@ -9,8 +9,8 @@ from typing import Callable
 
 from .config import CACHE_DIR, OUTPUT_DIR, Config, load_config, load_state, save_state
 from .converter import to_keyboard_gif
-from .device import NotConnected, connection_status, make_device
-from .sources import clean_cache, fetch_media
+from .device import DeviceError, NotConnected, connection_status, make_device
+from .sources import Media, clean_cache, fetch_media, fetch_url
 
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
@@ -21,7 +21,6 @@ Progress = Callable[[int, int], None]
 def _upload(cfg: Config, state: dict, progress: Progress | None) -> str:
     """Gửi output/current.gif xuống phím; nếu phím chưa cắm dây thì đánh dấu chờ gửi."""
     gif = OUTPUT_DIR / "current.gif"
-    state["pending_upload"] = cfg.device.mode == "usb"  # chỉ bỏ cờ khi gửi xong
     try:
         msg = make_device(cfg).upload_gif(gif, progress)
         state["pending_upload"] = False
@@ -29,6 +28,9 @@ def _upload(cfg: Config, state: dict, progress: Progress | None) -> str:
     except NotConnected as e:
         state["pending_upload"] = True
         return f"Chưa gửi được GIF xuống phím: {e}\nGIF sẽ tự gửi khi bạn cắm dây USB."
+    except DeviceError:
+        state["pending_upload"] = True
+        raise
 
 
 def run_once(cfg: Config | None = None, progress: Progress | None = None,
@@ -63,13 +65,69 @@ def run_once(cfg: Config | None = None, progress: Progress | None = None,
             clean_cache()
 
 
+PREVIEW = CACHE_DIR / "preview.gif"
+
+
+def prepare_preview(cfg: Config | None = None, url: str | None = None,
+                    on_stage: Callable[[str], None] | None = None) -> Media:
+    """Tải 1 video (ngẫu nhiên theo nguồn, hoặc đúng link url) và chuyển thành
+    cache/preview.gif để xem trước. Chưa đổi trạng thái, chưa gửi xuống phím."""
+    stage = on_stage or (lambda s: None)
+    cfg = cfg or load_config()
+    stage("Đang tải video...")
+    if url:
+        media = fetch_url(cfg, url)
+    else:
+        media = fetch_media(cfg, load_state().get("history", []))
+    stage("Đang chuyển video sang GIF...")
+    to_keyboard_gif(media.path, PREVIEW, cfg.gif)
+    clean_cache()
+    return media
+
+
+def commit_preview(cfg: Config | None = None, origin: str = "",
+                   progress: Progress | None = None,
+                   on_stage: Callable[[str], None] | None = None) -> str:
+    """Dùng GIF đang xem trước làm GIF hiện tại và gửi xuống phím."""
+    stage = on_stage or (lambda s: None)
+    with _lock:
+        cfg = cfg or load_config()
+        if not PREVIEW.exists():
+            raise RuntimeError("Không có GIF xem trước.")
+        state = load_state()
+        try:
+            data = PREVIEW.read_bytes()
+            (CACHE_DIR / "keyboard.gif").write_bytes(data)
+            OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+            (OUTPUT_DIR / "current.gif").write_bytes(data)
+            state["last_change"] = datetime.now().isoformat(timespec="seconds")
+            state["last_gif"] = origin
+            state["last_error"] = None
+            if origin:
+                state.setdefault("history", []).append(origin)
+            stage("Đang gửi GIF xuống bàn phím...")
+            msg = _upload(cfg, state, progress)
+            log.info("%s | nguồn: %s", msg, origin)
+            return msg
+        except Exception as e:
+            state["last_error"] = f"{datetime.now():%Y-%m-%d %H:%M} {e}"
+            log.exception("Gửi GIF xem trước thất bại")
+            raise
+        finally:
+            save_state(state)
+            try:
+                PREVIEW.unlink()
+            except OSError:
+                pass
+
+
 def upload_current(cfg: Config | None = None, progress: Progress | None = None) -> str:
     """Gửi lại GIF hiện tại (không tải video mới)."""
     with _lock:
         cfg = cfg or load_config()
         state = load_state()
         if not (OUTPUT_DIR / "current.gif").exists():
-            raise RuntimeError("Chưa có GIF nào. Bấm “Đổi GIF ngay” trước.")
+            raise RuntimeError("Chưa có GIF nào. Bấm “Tìm GIF mới” trước.")
         try:
             msg = _upload(cfg, state, progress)
             state["last_error"] = None

@@ -8,17 +8,17 @@ giao diện kiểu Windows 11.
 
 ## Tải về
 
-**[⬇ Tải bản mới nhất: AulaGifSync-v1.0.0-win64.zip](https://github.com/pytago02/AULA-S75-GIF-Sync/releases/download/v1.0.0/AulaGifSync-v1.0.0-win64.zip)**
+**[⬇ Tải bản mới nhất: AulaGifSync-v1.1.0-win64.zip](https://github.com/pytago02/AULA-S75-GIF-Sync/releases/download/v1.1.0/AulaGifSync-v1.1.0-win64.zip)**
 (Windows 10/11, 64-bit, khoảng 105 MB)
 
 Các phiên bản: [trang Releases](https://github.com/pytago02/AULA-S75-GIF-Sync/releases)
 
 ## Ảnh chụp
 
-![Trang chủ](docs/screenshots/home.png)
-
-| Nguồn & chủ đề | GIF |
+| Trang chủ: xem trước GIF trước khi gửi | Chọn video từ hashtag / tài khoản |
 |---|---|
+| ![Trang chủ](docs/screenshots/home.png) | ![Chọn video](docs/screenshots/browse.png) |
+| **Nguồn & chủ đề** | **GIF** |
 | ![Nguồn & chủ đề](docs/screenshots/source.png) | ![GIF](docs/screenshots/gif.png) |
 | **Lịch đổi** | **Bàn phím** |
 | ![Lịch đổi](docs/screenshots/schedule.png) | ![Bàn phím](docs/screenshots/device.png) |
@@ -43,9 +43,15 @@ Cần có Microsoft Edge (Windows có sẵn) hoặc Google Chrome để đọc t
    gái xinh      → không có # hay @ thì coi là hashtag (tự bỏ dấu: #gaixinh)
    ```
 2. **GIF:** chọn màn dọc 135×240 (hợp video TikTok) hoặc ngang 240×135, số khung hình/giây, độ dài.
-3. **Lịch đổi:** số ngày giữa hai lần đổi (tối thiểu 1) và giờ đổi. Bật **Tự chạy cùng Windows** để GIF tự đổi.
+3. **Lịch đổi:** số ngày giữa hai lần đổi (tối thiểu 1) và giờ đổi. **Tự chạy cùng Windows** được bật sẵn
+   ở lần mở đầu tiên để GIF tự đổi theo lịch; tắt ở đây nếu không muốn.
 4. **Bàn phím:** cắm phím bằng **dây USB-C** và gạt sang chế độ có dây, bấm **Kiểm tra kết nối**.
-5. Ở **Trang chủ**, bấm **Đổi GIF ngay** để thử.
+5. Ở **Trang chủ**, bấm **Tìm GIF mới**: app tạo GIF để **xem trước**. Ưng thì bấm **Gửi xuống phím**,
+   không thì **Video khác** hoặc **Bỏ qua**.
+6. Muốn tự chọn video: mở trang **Chọn video**, chọn một hashtag/tài khoản (hoặc gõ `#cat`, `@nasa`), bấm
+   **Tải danh sách** rồi bấm vào video muốn dùng. Video đã dùng được đánh dấu "đã dùng".
+
+Khi chạy ngầm theo lịch, app tự chọn video và gửi luôn (không có bước xem trước).
 
 ### Lưu ý về bàn phím
 

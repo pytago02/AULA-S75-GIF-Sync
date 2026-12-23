@@ -106,6 +106,7 @@ class Config:
     interval_days: int = 1
     change_hour: int = 8        # giờ trong ngày sẽ đổi GIF (0-23)
     theme: str = "system"       # "system" | "light" | "dark"
+    autostart_init: bool = False  # đã tự bật "khởi động cùng Windows" lần đầu chưa
     gif: GifSettings = field(default_factory=GifSettings)
     device: DeviceSettings = field(default_factory=DeviceSettings)
 

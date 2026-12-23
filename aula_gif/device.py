@@ -9,11 +9,13 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
 from . import protocol_s75
-from .config import OUTPUT_DIR, Config
+from .config import APP_DIR, OUTPUT_DIR, Config
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +37,33 @@ def _save_copy(gif: Path) -> Path:
     return dst
 
 
+@contextmanager
+def _upload_lock(wait: float = 600):
+    """Khoá dùng chung giữa cửa sổ app và tiến trình chạy ngầm,
+    để không có 2 lần gửi GIF xuống phím cùng lúc."""
+    import msvcrt
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    f = open(APP_DIR / "upload.lock", "a+b")
+    deadline = time.monotonic() + wait
+    try:
+        while True:
+            try:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise DeviceError("Đang có tiến trình khác gửi GIF xuống phím, thử lại sau.")
+                time.sleep(1)
+        try:
+            yield
+        finally:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    finally:
+        f.close()
+
+
 class DryRunDevice:
     def upload_gif(self, gif: Path, progress: Progress | None = None) -> str:
         dst = _save_copy(gif)
@@ -48,7 +77,8 @@ class UsbDevice:
     def upload_gif(self, gif: Path, progress: Progress | None = None) -> str:
         _save_copy(gif)
         try:
-            n = protocol_s75.upload_gif(gif, self.cfg.gif.rotate_landscape, progress)
+            with _upload_lock():
+                n = protocol_s75.upload_gif(gif, self.cfg.gif.rotate_landscape, progress)
         except protocol_s75.NotConnected as e:
             raise NotConnected(str(e)) from e
         except ImportError as e:
